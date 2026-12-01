@@ -21,6 +21,8 @@
   const CHAR_SIZE = 7.5;             // character height in px: smaller = more detail
   const REVEAL_SECONDS = 3.4;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+  const click = isTouch ? "tap" : "click";
 
   const canvas = document.getElementById("portrait");
   const ctx = canvas.getContext("2d");
@@ -82,13 +84,22 @@
 
     // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
     const imgAspect = image.width / image.height;
-    const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1) : Math.min(stage.h * 0.9, (stage.w * 0.96) / imgAspect);
-    rows = clamp(Math.round(portraitH / CHAR_SIZE), 40, 170);   // chunky but detailed characters
+    // Tall screens (phones): fit the width, but if that leaves a thin strip (wide photos),
+    // let the photo run off the sides (up to ~2.2x the screen width) so the face stays big.
+    const fitH = (stage.w * 1.1) / imgAspect;
+    const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1)
+      : Math.min(stage.h * 0.92, Math.max(fitH, Math.min(stage.h * 0.6, (stage.w * 2.2) / imgAspect)));
+    const charSize = Math.min(W, H) < 600 ? CHAR_SIZE * 0.85 : CHAR_SIZE;   // small screens: a little more detail
+    rows = clamp(Math.round(portraitH / charSize), 40, 170);   // chunky but detailed characters
     cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
     cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
     offsetX = stage.x + (stage.w - cols * cellW) / 2;
+    if (cols * cellW > stage.w) {   // wider than the screen: centre on the face, never show an edge gap
+      const faceX = (settings.face || { x: 0.5 }).x;
+      offsetX = clamp(stage.x + stage.w / 2 - faceX * cols * cellW, stage.x + stage.w - cols * cellW, stage.x);
+    }
     offsetY = W >= H ? stage.y + stage.h * 0.04 : stage.y + (stage.h - rows * cellH) / 2;
-    mouseRadius = Math.max(100, stage.h * 0.16);
+    mouseRadius = Math.max(isTouch ? 70 : 100, Math.min(stage.w, stage.h) * (isTouch ? 0.2 : 0.16));
 
     // Shrink the photo to one pixel per character and read the pixels.
     const off = document.createElement("canvas");
@@ -676,7 +687,10 @@
       const base = window.PORTRAIT_SETTINGS || {};
       load(reader.result, { face: base.face || { x: 0.5, y: 0.42, w: 0.18, h: 0.28 }, wind: base.wind });
       if (welcome) welcome.hidden = true;
-      showToast("Photo loaded. Press <b>C</b> and click your eyes and chin to switch on blinking and eye-tracking.");
+      showToast(isTouch
+        ? "Photo loaded. Tap <b>Set up</b>, then tap your eyes and chin to switch on blinking and eye-tracking."
+        : "Photo loaded. Press <b>C</b> and click your eyes and chin to switch on blinking and eye-tracking.");
+      if (controls) { controls.hidden = false; document.body.classList.add("has-controls"); }
       setTimeout(() => { if (!calib) showToast(""); }, 8000);
     };
     reader.readAsDataURL(file);
@@ -695,13 +709,13 @@
     if (!image) return;
     calib = { pts: [] };
     startTime = performance.now() - 60000;   // skip the intro so the camera stands still
-    showToast(`Set-up 1/3: click ${CALIB_STEPS[0]}. <i>(Esc to cancel)</i>`);
+    showToast(`Set-up 1/3: ${click} ${CALIB_STEPS[0]}. <i>(${isTouch ? "tap Set up again" : "Esc"} to cancel)</i>`);
   }
   function calibClick(x, y) {
     // The camera is still during set-up, so screen → photo is a simple mapping.
     calib.pts.push([(x - offsetX) / (cols * cellW), (y - offsetY) / (rows * cellH)]);
     const n = calib.pts.length;
-    if (n < 3) { showToast(`Set-up ${n + 1}/3: click ${CALIB_STEPS[n]}.`); return; }
+    if (n < 3) { showToast(`Set-up ${n + 1}/3: ${click} ${CALIB_STEPS[n]}.`); return; }
     const [[lx, ly], [rx, ry], [, chinY]] = calib.pts;
     const dx = Math.abs(rx - lx), eyeY = (ly + ry) / 2, aspect = image.width / image.height;
     const r3 = (v) => Math.round(v * 1000) / 1000;
@@ -716,7 +730,7 @@
     if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
     showToast(`Done! Blinking and eye-tracking are on. To keep these, paste into the settings in
       <b>my-portrait.js</b> (or portrait.js), replacing the eyes/face lines:<pre>${code}</pre>
-      <i>Press D to check the green shapes. Click anywhere to close.</i>`);
+      <i>${isTouch ? "Tap" : "Press D to check the green shapes. Click"} anywhere to close.</i>`);
     calib = { done: true };
   }
 
@@ -728,34 +742,75 @@
   window.addEventListener("pointermove", (e) => setMouse(e.clientX, e.clientY));
   document.addEventListener("pointerleave", () => { mouse.active = false; });
   window.addEventListener("blur", () => { mouse.active = false; });
+  // On touch screens the "cursor" exists only while a finger is down.
+  const liftFinger = (e) => { if (e.pointerType !== "mouse") mouse.active = false; };
+  window.addEventListener("pointerup", liftFinger);
+  window.addEventListener("pointercancel", liftFinger);
   window.addEventListener("pointerdown", (e) => {
-    if (e.target.closest && e.target.closest("#welcome, #toast pre")) return;
+    if (e.target.closest && e.target.closest("#welcome, #toast pre, #controls")) return;
     if (calib && calib.done) { calib = null; showToast(""); return; }
     if (calib) { calibClick(e.clientX, e.clientY); return; }
     setMouse(e.clientX, e.clientY);
     ripples.push({ x: e.clientX, y: e.clientY, t: (performance.now() - startTime) / 1000 });
   });
-  window.addEventListener("keydown", (e) => {
-    const k = e.key.toLowerCase();
-    if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; localStorage.setItem("ascii-theme", theme); applyTheme(); }
-    if (k === "s") {   // save the current frame
+  window.addEventListener("contextmenu", (e) => { if (isTouch) e.preventDefault(); });   // no long-press menu
+
+  // Actions shared by the keyboard shortcuts and the on-screen buttons.
+  const actions = {
+    theme() { theme = theme === "dark" ? "paper" : "dark"; localStorage.setItem("ascii-theme", theme); applyTheme(); },
+    save() {   // save the current frame
       const dpr = canvas.width / window.innerWidth;
       const out = document.createElement("canvas");
       out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
       out.getContext("2d").drawImage(canvas, stage.x * dpr, stage.y * dpr, out.width, out.height, 0, 0, out.width, out.height);
-      const a = document.createElement("a");
-      a.download = "animated-ascii-portrait.png"; a.href = out.toDataURL("image/png"); a.click();
-    }
-    if (k === "r") startTime = performance.now();
-    if (k === "d") debug = !debug;
+      const name = "animated-ascii-portrait.png";
+      out.toBlob((blob) => {
+        if (!blob) return;
+        const file = new File([blob], name, { type: "image/png" });
+        // Phones: open the share sheet (Save to Photos, etc.) when the browser supports it.
+        if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+          navigator.share({ files: [file] }).catch(() => {});
+          return;
+        }
+        const a = document.createElement("a");
+        a.download = name; a.href = URL.createObjectURL(blob); a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }, "image/png");
+    },
+    replay() { startTime = performance.now(); },
+    debug() { debug = !debug; },
+    setup() { if (calib && !calib.done) { calib = null; showToast(""); } else startCalib(); },
+  };
+  const controls = document.getElementById("controls");
+  if (controls) controls.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (btn && actions[btn.dataset.action]) actions[btn.dataset.action]();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (k === "t") actions.theme();
+    if (k === "s") actions.save();
+    if (k === "r") actions.replay();
+    if (k === "d") actions.debug();
     if (k === "c") startCalib();
     if (k === "escape" && calib) { calib = null; showToast(""); }
   });
   let resizeTimer;
-  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
+  let lastW = window.innerWidth, lastH = window.innerHeight;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const W = window.innerWidth, H = window.innerHeight;
+      // Mobile browsers nudge the height as their toolbars slide; only rebuild for real changes.
+      if (W === lastW && Math.abs(H - lastH) < 80 && image) return;
+      lastW = W; lastH = H;
+      build();
+    }, 150);
+  });
 
   build();   // size the canvas right away, even before a photo is chosen
-  if (window.PORTRAIT_SRC) load(window.PORTRAIT_SRC);
+  if (window.PORTRAIT_SRC) { load(window.PORTRAIT_SRC); if (controls) { controls.hidden = false; document.body.classList.add("has-controls"); } }
   else if (welcome) welcome.hidden = false;   // no photo yet: show the "choose a photo" screen
   requestAnimationFrame(frame);
 })();
